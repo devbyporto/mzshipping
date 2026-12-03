@@ -43,12 +43,31 @@
         </div>
         <div>
           <label class="block text-sm font-medium mb-1" for="login-senha">Senha</label>
-          <input type="password" id="login-senha" required placeholder="••••••"
+          <input type="password" id="login-senha" required minlength="6" placeholder="••••••"
             class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600">
         </div>
         <p id="login-erro" class="text-red-600 text-xs hidden"></p>
-        <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg transition">
+        <p id="login-info" class="text-emerald-700 text-xs hidden"></p>
+        <button type="submit" id="btn-login" class="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold py-2.5 rounded-lg transition">
           Entrar no Sistema
+        </button>
+        <div class="flex justify-between text-xs">
+          <button type="button" id="link-modo" class="text-blue-600 hover:underline">Criar conta</button>
+          <button type="button" id="link-recuperar" class="text-slate-500 hover:underline">Esqueci minha senha</button>
+        </div>
+      </form>
+
+      <!-- Definir senha (convite ou recuperação) -->
+      <form id="form-nova-senha" class="space-y-4 hidden">
+        <p id="nova-senha-titulo" class="text-sm text-slate-600">Defina sua nova senha.</p>
+        <div>
+          <label class="block text-sm font-medium mb-1" for="nova-senha">Nova senha</label>
+          <input type="password" id="nova-senha" required minlength="6" placeholder="••••••"
+            class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600">
+        </div>
+        <p id="nova-senha-erro" class="text-red-600 text-xs hidden"></p>
+        <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg transition">
+          Salvar senha
         </button>
       </form>
     </div>
@@ -155,88 +174,206 @@
   </div>
 
   <script type="module">
-    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getFirestore, doc, setDoc, getDoc, updateDoc, arrayUnion, collection, onSnapshot, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-
-    /*
-      CONFIGURAÇÃO DO FIREBASE:
-      Substitua os valores abaixo pelos dados reais do seu projeto Firebase.
-      Ative Authentication > E-mail/senha e crie o banco Firestore.
-    */
-    const firebaseConfig = {
-      apiKey: "SUA_API_KEY",
-      authDomain: "SEU_PROJETO.firebaseapp.com",
-      projectId: "SEU_PROJECT_ID",
-      storageBucket: "SEU_PROJETO.appspot.com",
-      messagingSenderId: "SEU_MESSAGING_SENDER_ID",
-      appId: "SEU_APP_ID"
-    };
-
-    const app = initializeApp(firebaseConfig);
-    const auth = getAuth(app);
-    const db = getFirestore(app);
+    import {
+      login, signup, logout, getUser, onAuthChange, handleAuthCallback,
+      acceptInvite, updateUser, requestPasswordRecovery, AuthError, MissingIdentityError
+    } from "https://esm.sh/@netlify/identity@2.0.1";
 
     let nomeOperador = localStorage.getItem("nomeOperador") || "";
+    let usuarioAtual = null;
     let todasEtiquetas = [];
-    let pararEscuta = null;
+    let intervaloAtualizacao = null;
+    let modoCadastro = false;
+    let tokenConvite = null;
 
     const el = (id) => document.getElementById(id);
     const escapeHTML = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
     })[char]);
+    const formatarData = (valor) => valor ? new Date(valor).toLocaleString("pt-BR") : "";
+    const operadorAtual = () => nomeOperador || usuarioAtual?.name || usuarioAtual?.email || "Operador";
+
+    async function api(caminho, opcoes = {}) {
+      const resposta = await fetch(caminho, {
+        ...opcoes,
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", ...(opcoes.headers || {}) }
+      });
+      const dados = await resposta.json().catch(() => ({}));
+      if (resposta.status === 401) {
+        await sair();
+        throw new Error("Sessão expirada. Faça login novamente.");
+      }
+      if (!resposta.ok) throw new Error(dados.erro || "Erro inesperado no servidor.");
+      return dados;
+    }
+
+    function mensagemErroAuth(error) {
+      if (error instanceof MissingIdentityError) return "O login não está disponível neste ambiente.";
+      if (error instanceof AuthError) {
+        if (error.status === 401 || error.status === 400) return "E-mail ou senha inválidos (ou e-mail ainda não confirmado).";
+        if (error.status === 403) return "Cadastro desativado. Peça um convite ao administrador.";
+        if (error.status === 422) return "Dados inválidos. A senha precisa ter pelo menos 6 caracteres.";
+        if (error.status === 429) return "Muitas tentativas. Aguarde alguns minutos e tente novamente.";
+        return error.message;
+      }
+      return "Não foi possível concluir. Verifique sua conexão.";
+    }
+
+    function mostrarMsg(tipo, texto) {
+      el("login-erro").classList.add("hidden");
+      el("login-info").classList.add("hidden");
+      if (!texto) return;
+      const alvo = tipo === "erro" ? el("login-erro") : el("login-info");
+      alvo.textContent = texto;
+      alvo.classList.remove("hidden");
+    }
+
+    el("link-modo").addEventListener("click", () => {
+      modoCadastro = !modoCadastro;
+      el("btn-login").textContent = modoCadastro ? "Criar Conta" : "Entrar no Sistema";
+      el("link-modo").textContent = modoCadastro ? "Já tenho conta" : "Criar conta";
+      mostrarMsg();
+    });
+
+    el("link-recuperar").addEventListener("click", async () => {
+      const email = el("login-email").value.trim();
+      if (!email) return mostrarMsg("erro", "Digite seu e-mail acima para recuperar a senha.");
+      try {
+        await requestPasswordRecovery(email);
+        mostrarMsg("info", "Se o e-mail existir, você receberá um link para redefinir a senha.");
+      } catch (error) {
+        mostrarMsg("erro", mensagemErroAuth(error));
+      }
+    });
 
     el("form-login").addEventListener("submit", async (event) => {
       event.preventDefault();
       const nome = el("login-nome").value.trim();
       const email = el("login-email").value.trim();
       const senha = el("login-senha").value;
-      const erroEl = el("login-erro");
+      const botao = el("btn-login");
+      botao.disabled = true;
+      mostrarMsg();
 
       try {
-        await signInWithEmailAndPassword(auth, email, senha);
         nomeOperador = nome;
         localStorage.setItem("nomeOperador", nome);
-        erroEl.classList.add("hidden");
-      } catch (error) {
-        erroEl.textContent = "Erro ao entrar. Verifique o e-mail e a senha.";
-        erroEl.classList.remove("hidden");
-      }
-    });
-
-    el("btn-sair").addEventListener("click", () => signOut(auth));
-
-    onAuthStateChanged(auth, (user) => {
-      if (user) {
-        el("tela-login").classList.add("hidden");
-        el("tela-app").classList.remove("hidden");
-        el("operador-atual").textContent = nomeOperador || user.email;
-        iniciarEscutaTempoReal();
-      } else {
-        el("tela-login").classList.remove("hidden");
-        el("tela-app").classList.add("hidden");
-        if (pararEscuta) {
-          pararEscuta();
-          pararEscuta = null;
+        if (modoCadastro) {
+          const user = await signup(email, senha, { full_name: nome });
+          if (user.emailVerified) {
+            await entrarNoApp(user);
+          } else {
+            mostrarMsg("info", "Conta criada! Confirme pelo link enviado ao seu e-mail e depois faça login.");
+            el("link-modo").click();
+          }
+        } else {
+          const user = await login(email, senha);
+          await entrarNoApp(user);
         }
+      } catch (error) {
+        mostrarMsg("erro", mensagemErroAuth(error));
+      } finally {
+        botao.disabled = false;
       }
     });
+
+    el("form-nova-senha").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const senha = el("nova-senha").value;
+      const erro = el("nova-senha-erro");
+      erro.classList.add("hidden");
+      try {
+        const user = tokenConvite ? await acceptInvite(tokenConvite, senha) : await updateUser({ password: senha });
+        tokenConvite = null;
+        el("form-nova-senha").classList.add("hidden");
+        el("form-login").classList.remove("hidden");
+        await entrarNoApp(user);
+      } catch (error) {
+        erro.textContent = mensagemErroAuth(error);
+        erro.classList.remove("hidden");
+      }
+    });
+
+    function mostrarFormNovaSenha(titulo) {
+      el("form-login").classList.add("hidden");
+      el("form-nova-senha").classList.remove("hidden");
+      el("nova-senha-titulo").textContent = titulo;
+    }
+
+    async function sair() {
+      try { await logout(); } catch (error) { console.error(error); }
+      mostrarLogin();
+    }
+    el("btn-sair").addEventListener("click", sair);
+
+    function mostrarLogin() {
+      usuarioAtual = null;
+      el("tela-login").classList.remove("hidden");
+      el("tela-app").classList.add("hidden");
+      if (intervaloAtualizacao) {
+        clearInterval(intervaloAtualizacao);
+        intervaloAtualizacao = null;
+      }
+    }
+
+    async function entrarNoApp(user) {
+      if (!user) return mostrarLogin();
+      usuarioAtual = user;
+      if (!nomeOperador && user.name) nomeOperador = user.name;
+      el("tela-login").classList.add("hidden");
+      el("tela-app").classList.remove("hidden");
+      el("operador-atual").textContent = operadorAtual();
+      await carregarEtiquetas();
+      if (!intervaloAtualizacao) {
+        intervaloAtualizacao = setInterval(() => {
+          if (document.visibilityState === "visible") carregarEtiquetas();
+        }, 10000);
+      }
+    }
+
+    onAuthChange((evento, user) => {
+      if (evento === "logout") mostrarLogin();
+    });
+
+    // Inicialização: processa links de e-mail (confirmação, convite, recuperação) e restaura a sessão
+    (async () => {
+      el("login-nome").value = nomeOperador;
+      try {
+        const resultado = await handleAuthCallback();
+        if (resultado?.type === "invite") {
+          tokenConvite = resultado.token;
+          return mostrarFormNovaSenha("Bem-vindo! Crie uma senha para ativar sua conta.");
+        }
+        if (resultado?.type === "recovery") {
+          return mostrarFormNovaSenha("Defina sua nova senha.");
+        }
+        if (resultado?.type === "confirmation") mostrarMsg("info", "E-mail confirmado com sucesso!");
+      } catch (error) {
+        mostrarMsg("erro", mensagemErroAuth(error));
+      }
+      const user = await getUser();
+      if (user) await entrarNoApp(user);
+    })();
 
     window.gerarEtiqueta = async () => {
       const erro = el("gerar-erro");
       erro.classList.add("hidden");
       try {
-        const desc = el("etq-descricao").value.trim() || "Volume Geral";
-        const dest = el("etq-destino").value.trim() || "Não informado";
-        const codigo = "ETQ-" + Date.now().toString().slice(-7);
-        const agora = new Date().toLocaleString("pt-BR");
-        const operador = nomeOperador || auth.currentUser?.email || "Operador";
+        const etiqueta = await api("/api/etiquetas", {
+          method: "POST",
+          body: JSON.stringify({
+            descricao: el("etq-descricao").value.trim(),
+            destino: el("etq-destino").value.trim(),
+            operador: operadorAtual()
+          })
+        });
 
-        el("prev-codigo").textContent = codigo;
-        el("prev-desc").textContent = desc;
-        el("prev-dest").textContent = dest;
-        el("prev-data").textContent = agora.split(",")[0];
-        el("prev-autor").textContent = operador;
+        el("prev-codigo").textContent = etiqueta.codigo;
+        el("prev-desc").textContent = etiqueta.descricao;
+        el("prev-dest").textContent = etiqueta.destino;
+        el("prev-data").textContent = new Date(etiqueta.criadoEm).toLocaleDateString("pt-BR");
+        el("prev-autor").textContent = etiqueta.ultimoLocal;
 
         const qrContainer = el("qrcode-container");
         qrContainer.innerHTML = "";
@@ -244,24 +381,15 @@
         const qrSize = tamanho === "etiqueta-100x150" ? 140 : (tamanho === "etiqueta-60x40" ? 85 : 65);
 
         new QRCode(qrContainer, {
-          text: codigo, width: qrSize, height: qrSize,
+          text: etiqueta.codigo, width: qrSize, height: qrSize,
           colorDark: "#000000", colorLight: "#ffffff",
           correctLevel: QRCode.CorrectLevel.M
         });
 
-        await setDoc(doc(db, "etiquetas", codigo), {
-          codigo,
-          descricao: desc,
-          destino: dest,
-          criadoEm: Date.now(),
-          ultimoLocal: operador,
-          ultimaAtualizacao: agora,
-          historico: [{ acao: "Gerada / Bipe de Saída", operador, dataHora: agora }]
-        });
-
         el("btn-imprimir").disabled = false;
+        carregarEtiquetas();
       } catch (error) {
-        erro.textContent = "Não foi possível gerar a etiqueta. Confira a configuração e as permissões do Firebase.";
+        erro.textContent = "Não foi possível gerar a etiqueta. " + error.message;
         erro.classList.remove("hidden");
         console.error(error);
       }
@@ -275,50 +403,35 @@
       feedback.classList.remove("hidden", "bg-red-100", "text-red-700", "bg-emerald-100", "text-emerald-700");
 
       try {
-        const referencia = doc(db, "etiquetas", codigo);
-        const snapshot = await getDoc(referencia);
-
-        if (!snapshot.exists()) {
-          feedback.textContent = `❌ Etiqueta ${codigo} não encontrada no sistema.`;
-          feedback.classList.add("bg-red-100", "text-red-700");
-          return;
-        }
-
-        const agora = new Date().toLocaleString("pt-BR");
-        const operador = nomeOperador || auth.currentUser?.email || "Operador";
-        await updateDoc(referencia, {
-          ultimoLocal: operador,
-          ultimaAtualizacao: agora,
-          historico: arrayUnion({ acao: "Bipado", operador, dataHora: agora })
+        const resultado = await api("/api/bipar", {
+          method: "POST",
+          body: JSON.stringify({ codigo, operador: operadorAtual() })
         });
-
-        feedback.textContent = `✅ ${codigo} bipado com sucesso por ${operador} às ${agora}!`;
+        feedback.textContent = `✅ ${resultado.codigo} bipado com sucesso por ${resultado.operador} às ${formatarData(resultado.dataHora)}!`;
         feedback.classList.add("bg-emerald-100", "text-emerald-700");
         el("input-codigo-manual").value = "";
+        carregarEtiquetas();
       } catch (error) {
-        feedback.textContent = "Não foi possível registrar o bipe. Verifique sua conexão e as permissões do Firebase.";
+        feedback.textContent = `❌ ${error.message}`;
         feedback.classList.add("bg-red-100", "text-red-700");
         console.error(error);
       }
     };
 
-    function iniciarEscutaTempoReal() {
-      if (pararEscuta) pararEscuta();
-      const consulta = query(collection(db, "etiquetas"), orderBy("criadoEm", "desc"));
-      pararEscuta = onSnapshot(consulta, (snapshot) => {
-        todasEtiquetas = [];
-        snapshot.forEach((documento) => todasEtiquetas.push(documento.data()));
-        renderizarHistorico(todasEtiquetas);
-      }, (error) => {
-        el("lista-etiquetas").innerHTML = '<p class="text-sm text-red-600 text-center py-6">Erro ao carregar o histórico. Verifique as regras do Firestore.</p>';
+    async function carregarEtiquetas() {
+      try {
+        todasEtiquetas = await api("/api/etiquetas");
+        window.filtrarHistorico();
+      } catch (error) {
+        el("lista-etiquetas").innerHTML = '<p class="text-sm text-red-600 text-center py-6">Erro ao carregar o histórico. Tente novamente.</p>';
         console.error(error);
-      });
+      }
     }
 
     function renderizarHistorico(lista) {
       const container = el("lista-etiquetas");
       if (lista.length === 0) {
-        container.innerHTML = '<p class="text-sm text-slate-400 text-center py-6">Nenhuma etiqueta gerada ainda.</p>';
+        container.innerHTML = '<p class="text-sm text-slate-400 text-center py-6">Nenhuma etiqueta encontrada.</p>';
         return;
       }
 
@@ -334,7 +447,7 @@
               </div>
               <div class="text-right">
                 <span class="inline-block bg-emerald-100 text-emerald-800 text-xs font-bold px-2.5 py-1 rounded-full">📍 Último bipe: ${escapeHTML(item.ultimoLocal)}</span>
-                <p class="text-[11px] text-slate-400 mt-1">${escapeHTML(item.ultimaAtualizacao)}</p>
+                <p class="text-[11px] text-slate-400 mt-1">${escapeHTML(formatarData(item.atualizadoEm))}</p>
               </div>
             </div>
             <div class="space-y-1">
@@ -342,7 +455,7 @@
               ${historico.map((evento) => `
                 <div class="text-xs flex flex-wrap justify-between gap-2 text-slate-700 bg-white px-2 py-1 rounded border">
                   <span>• <strong>${escapeHTML(evento.operador)}</strong> (${escapeHTML(evento.acao)})</span>
-                  <span class="text-slate-400">${escapeHTML(evento.dataHora)}</span>
+                  <span class="text-slate-400">${escapeHTML(formatarData(evento.dataHora))}</span>
                 </div>
               `).join("")}
             </div>
