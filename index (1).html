@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sistema de Rastreamento &amp; Etiquetas L42-DT</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <style>
+    @media print {
+      body * { visibility: hidden !important; }
+      #area-impressao, #area-impressao * { visibility: visible !important; }
+      #area-impressao {
+        position: fixed; left: 0; top: 0; margin: 0; padding: 2mm;
+        border: none !important; box-shadow: none !important;
+      }
+      @page { margin: 0; }
+    }
+    .etiqueta-100x150 { width: 100mm; height: 150mm; }
+    .etiqueta-60x40 { width: 60mm; height: 40mm; }
+    .etiqueta-50x30 { width: 50mm; height: 30mm; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen font-sans">
+
+  <!-- TELA DE LOGIN -->
+  <div id="tela-login" class="flex items-center justify-center min-h-screen p-4">
+    <div class="bg-white p-6 rounded-xl shadow-md w-full max-w-sm">
+      <h1 class="text-xl font-bold text-center text-slate-800 mb-1">Controle de Etiquetas</h1>
+      <p class="text-xs text-center text-slate-500 mb-6">Faça login para gerar ou bipar volumes</p>
+
+      <form id="form-login" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium mb-1" for="login-nome">Seu Nome / Setor</label>
+          <input type="text" id="login-nome" required placeholder="Ex.: Moisés - Saída"
+            class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600">
+        </div>
+        <div>
+          <label class="block text-sm font-medium mb-1" for="login-email">E-mail de Acesso</label>
+          <input type="email" id="login-email" required placeholder="operador@empresa.com"
+            class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600">
+        </div>
+        <div>
+          <label class="block text-sm font-medium mb-1" for="login-senha">Senha</label>
+          <input type="password" id="login-senha" required placeholder="••••••"
+            class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600">
+        </div>
+        <p id="login-erro" class="text-red-600 text-xs hidden"></p>
+        <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg transition">
+          Entrar no Sistema
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- PAINEL PRINCIPAL -->
+  <div id="tela-app" class="hidden max-w-4xl mx-auto p-4 pb-20">
+    <header class="bg-white rounded-xl shadow-sm p-4 mb-4 flex flex-wrap justify-between items-center gap-2">
+      <div>
+        <h1 class="font-bold text-lg text-slate-800">Rastreio QR Code</h1>
+        <p class="text-xs text-slate-500">Operador: <span id="operador-atual" class="font-semibold text-blue-600"></span></p>
+      </div>
+      <button id="btn-sair" class="text-xs bg-slate-200 hover:bg-slate-300 px-3 py-1.5 rounded-lg font-medium">Sair</button>
+    </header>
+
+    <nav class="grid grid-cols-3 gap-2 mb-4">
+      <button onclick="mudarAba('bipar')" id="tab-bipar" class="aba-btn bg-blue-600 text-white py-2.5 rounded-lg font-semibold text-sm shadow-sm">📷 Bipar QR</button>
+      <button onclick="mudarAba('gerar')" id="tab-gerar" class="aba-btn bg-white text-slate-700 py-2.5 rounded-lg font-semibold text-sm shadow-sm">🏷️ Gerar Etiqueta</button>
+      <button onclick="mudarAba('historico')" id="tab-historico" class="aba-btn bg-white text-slate-700 py-2.5 rounded-lg font-semibold text-sm shadow-sm">📋 Rastreamento</button>
+    </nav>
+
+    <!-- ABA 1: BIPAR QR CODE -->
+    <section id="sec-bipar" class="bg-white p-4 rounded-xl shadow-sm space-y-4">
+      <h2 class="font-bold text-base">Registrar Movimentação (Bipe)</h2>
+      <div class="border-2 border-dashed border-slate-300 rounded-xl p-3 text-center">
+        <div id="reader" class="mx-auto max-w-xs overflow-hidden rounded-lg"></div>
+        <button id="btn-camera" onclick="alternarCamera()" class="mt-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+          Abrir Câmera para Bipar
+        </button>
+      </div>
+      <div class="pt-2 border-t">
+        <label class="block text-xs font-medium text-slate-500 mb-1" for="input-codigo-manual">Ou digite / use leitor USB</label>
+        <div class="flex gap-2">
+          <input type="text" id="input-codigo-manual" placeholder="Ex.: ETQ-173314..."
+            class="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm uppercase">
+          <button onclick="processarBipe(document.getElementById('input-codigo-manual').value)"
+            class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-semibold">Confirmar</button>
+        </div>
+      </div>
+      <div id="feedback-bipe" class="hidden p-3 rounded-lg text-sm font-medium" role="status"></div>
+    </section>
+
+    <!-- ABA 2: GERAR ETIQUETA -->
+    <section id="sec-gerar" class="hidden bg-white p-4 rounded-xl shadow-sm space-y-4">
+      <h2 class="font-bold text-base">Nova Etiqueta (Elgin L42-DT)</h2>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-medium mb-1" for="tamanho-etiqueta">Tamanho da Etiqueta no Rolo</label>
+            <select id="tamanho-etiqueta" onchange="atualizarPreviewTamanho()" class="w-full border rounded-lg px-3 py-2 text-sm">
+              <option value="etiqueta-60x40">60 x 40 mm (Padrão Volume/Caixa)</option>
+              <option value="etiqueta-50x30">50 x 30 mm (Pequena)</option>
+              <option value="etiqueta-100x150">100 x 150 mm (Expedição Grande)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1" for="etq-descricao">Descrição / Identificação do Volume</label>
+            <input type="text" id="etq-descricao" placeholder="Ex.: Pedido #4582 - Caixa 12" class="w-full border rounded-lg px-3 py-2 text-sm">
+          </div>
+          <div>
+            <label class="block text-xs font-medium mb-1" for="etq-destino">Destino / Observação</label>
+            <input type="text" id="etq-destino" placeholder="Ex.: Rota Feira de Santana / Setor B" class="w-full border rounded-lg px-3 py-2 text-sm">
+          </div>
+          <button onclick="gerarEtiqueta()" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 rounded-lg text-sm">
+            Gerar Etiqueta e Dar Bipe de Saída
+          </button>
+          <p id="gerar-erro" class="hidden text-xs text-red-600"></p>
+        </div>
+
+        <div class="flex flex-col items-center justify-center bg-slate-50 p-4 rounded-xl border">
+          <p class="text-xs text-slate-400 mb-2">Pré-visualização térmica (P&amp;B alto contraste)</p>
+          <div id="area-impressao" class="etiqueta-60x40 bg-white border border-black p-2 flex items-center justify-between text-black overflow-hidden">
+            <div class="flex-1 pr-2 flex flex-col justify-between h-full min-w-0">
+              <div>
+                <p id="prev-codigo" class="font-mono font-bold text-xs leading-tight">ETQ-AGUARDANDO</p>
+                <p id="prev-desc" class="font-bold text-xs mt-1 leading-tight">Descrição do item</p>
+                <p id="prev-dest" class="text-[10px] mt-0.5 leading-tight">Destino</p>
+              </div>
+              <div class="text-[9px] border-t border-black pt-0.5">
+                <span id="prev-data">--------</span> <span id="prev-autor">Operador</span>
+              </div>
+            </div>
+            <div id="qrcode-container" class="flex-shrink-0"></div>
+          </div>
+          <button id="btn-imprimir" onclick="window.print()" disabled
+            class="mt-4 bg-slate-800 disabled:opacity-40 text-white px-5 py-2 rounded-lg text-sm font-semibold flex items-center gap-2">
+            🖨️ Imprimir na Elgin L42-DT
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ABA 3: HISTÓRICO -->
+    <section id="sec-historico" class="hidden bg-white p-4 rounded-xl shadow-sm space-y-4">
+      <div class="flex flex-wrap justify-between items-center gap-2">
+        <h2 class="font-bold text-base">Rastreamento em Tempo Real</h2>
+        <input type="text" id="filtro-busca" onkeyup="filtrarHistorico()" placeholder="Buscar código ou operador..."
+          class="border rounded-lg px-3 py-1.5 text-xs w-48">
+      </div>
+      <div id="lista-etiquetas" class="space-y-3">
+        <p class="text-sm text-slate-400 text-center py-6">Carregando etiquetas...</p>
+      </div>
+    </section>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getFirestore, doc, setDoc, getDoc, updateDoc, arrayUnion, collection, onSnapshot, query, orderBy } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    /*
+      CONFIGURAÇÃO DO FIREBASE:
+      Substitua os valores abaixo pelos dados reais do seu projeto Firebase.
+      Ative Authentication > E-mail/senha e crie o banco Firestore.
+    */
+    const firebaseConfig = {
+      apiKey: "SUA_API_KEY",
+      authDomain: "SEU_PROJETO.firebaseapp.com",
+      projectId: "SEU_PROJECT_ID",
+      storageBucket: "SEU_PROJETO.appspot.com",
+      messagingSenderId: "SEU_MESSAGING_SENDER_ID",
+      appId: "SEU_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    let nomeOperador = localStorage.getItem("nomeOperador") || "";
+    let todasEtiquetas = [];
+    let pararEscuta = null;
+
+    const el = (id) => document.getElementById(id);
+    const escapeHTML = (value = "") => String(value).replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    })[char]);
+
+    el("form-login").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const nome = el("login-nome").value.trim();
+      const email = el("login-email").value.trim();
+      const senha = el("login-senha").value;
+      const erroEl = el("login-erro");
+
+      try {
+        await signInWithEmailAndPassword(auth, email, senha);
+        nomeOperador = nome;
+        localStorage.setItem("nomeOperador", nome);
+        erroEl.classList.add("hidden");
+      } catch (error) {
+        erroEl.textContent = "Erro ao entrar. Verifique o e-mail e a senha.";
+        erroEl.classList.remove("hidden");
+      }
+    });
+
+    el("btn-sair").addEventListener("click", () => signOut(auth));
+
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        el("tela-login").classList.add("hidden");
+        el("tela-app").classList.remove("hidden");
+        el("operador-atual").textContent = nomeOperador || user.email;
+        iniciarEscutaTempoReal();
+      } else {
+        el("tela-login").classList.remove("hidden");
+        el("tela-app").classList.add("hidden");
+        if (pararEscuta) {
+          pararEscuta();
+          pararEscuta = null;
+        }
+      }
+    });
+
+    window.gerarEtiqueta = async () => {
+      const erro = el("gerar-erro");
+      erro.classList.add("hidden");
+      try {
+        const desc = el("etq-descricao").value.trim() || "Volume Geral";
+        const dest = el("etq-destino").value.trim() || "Não informado";
+        const codigo = "ETQ-" + Date.now().toString().slice(-7);
+        const agora = new Date().toLocaleString("pt-BR");
+        const operador = nomeOperador || auth.currentUser?.email || "Operador";
+
+        el("prev-codigo").textContent = codigo;
+        el("prev-desc").textContent = desc;
+        el("prev-dest").textContent = dest;
+        el("prev-data").textContent = agora.split(",")[0];
+        el("prev-autor").textContent = operador;
+
+        const qrContainer = el("qrcode-container");
+        qrContainer.innerHTML = "";
+        const tamanho = el("tamanho-etiqueta").value;
+        const qrSize = tamanho === "etiqueta-100x150" ? 140 : (tamanho === "etiqueta-60x40" ? 85 : 65);
+
+        new QRCode(qrContainer, {
+          text: codigo, width: qrSize, height: qrSize,
+          colorDark: "#000000", colorLight: "#ffffff",
+          correctLevel: QRCode.CorrectLevel.M
+        });
+
+        await setDoc(doc(db, "etiquetas", codigo), {
+          codigo,
+          descricao: desc,
+          destino: dest,
+          criadoEm: Date.now(),
+          ultimoLocal: operador,
+          ultimaAtualizacao: agora,
+          historico: [{ acao: "Gerada / Bipe de Saída", operador, dataHora: agora }]
+        });
+
+        el("btn-imprimir").disabled = false;
+      } catch (error) {
+        erro.textContent = "Não foi possível gerar a etiqueta. Confira a configuração e as permissões do Firebase.";
+        erro.classList.remove("hidden");
+        console.error(error);
+      }
+    };
+
+    window.processarBipe = async (codigoLido) => {
+      const codigo = String(codigoLido || "").trim().toUpperCase();
+      if (!codigo) return;
+
+      const feedback = el("feedback-bipe");
+      feedback.classList.remove("hidden", "bg-red-100", "text-red-700", "bg-emerald-100", "text-emerald-700");
+
+      try {
+        const referencia = doc(db, "etiquetas", codigo);
+        const snapshot = await getDoc(referencia);
+
+        if (!snapshot.exists()) {
+          feedback.textContent = `❌ Etiqueta ${codigo} não encontrada no sistema.`;
+          feedback.classList.add("bg-red-100", "text-red-700");
+          return;
+        }
+
+        const agora = new Date().toLocaleString("pt-BR");
+        const operador = nomeOperador || auth.currentUser?.email || "Operador";
+        await updateDoc(referencia, {
+          ultimoLocal: operador,
+          ultimaAtualizacao: agora,
+          historico: arrayUnion({ acao: "Bipado", operador, dataHora: agora })
+        });
+
+        feedback.textContent = `✅ ${codigo} bipado com sucesso por ${operador} às ${agora}!`;
+        feedback.classList.add("bg-emerald-100", "text-emerald-700");
+        el("input-codigo-manual").value = "";
+      } catch (error) {
+        feedback.textContent = "Não foi possível registrar o bipe. Verifique sua conexão e as permissões do Firebase.";
+        feedback.classList.add("bg-red-100", "text-red-700");
+        console.error(error);
+      }
+    };
+
+    function iniciarEscutaTempoReal() {
+      if (pararEscuta) pararEscuta();
+      const consulta = query(collection(db, "etiquetas"), orderBy("criadoEm", "desc"));
+      pararEscuta = onSnapshot(consulta, (snapshot) => {
+        todasEtiquetas = [];
+        snapshot.forEach((documento) => todasEtiquetas.push(documento.data()));
+        renderizarHistorico(todasEtiquetas);
+      }, (error) => {
+        el("lista-etiquetas").innerHTML = '<p class="text-sm text-red-600 text-center py-6">Erro ao carregar o histórico. Verifique as regras do Firestore.</p>';
+        console.error(error);
+      });
+    }
+
+    function renderizarHistorico(lista) {
+      const container = el("lista-etiquetas");
+      if (lista.length === 0) {
+        container.innerHTML = '<p class="text-sm text-slate-400 text-center py-6">Nenhuma etiqueta gerada ainda.</p>';
+        return;
+      }
+
+      container.innerHTML = lista.map((item) => {
+        const historico = Array.isArray(item.historico) ? item.historico : [];
+        return `
+          <div class="border rounded-xl p-3 bg-slate-50">
+            <div class="flex flex-wrap justify-between items-start gap-2 border-b pb-2 mb-2">
+              <div>
+                <span class="font-mono font-bold text-sm text-blue-700">${escapeHTML(item.codigo)}</span>
+                <p class="font-semibold text-sm">${escapeHTML(item.descricao)}</p>
+                <p class="text-xs text-slate-500">Destino: ${escapeHTML(item.destino)}</p>
+              </div>
+              <div class="text-right">
+                <span class="inline-block bg-emerald-100 text-emerald-800 text-xs font-bold px-2.5 py-1 rounded-full">📍 Último bipe: ${escapeHTML(item.ultimoLocal)}</span>
+                <p class="text-[11px] text-slate-400 mt-1">${escapeHTML(item.ultimaAtualizacao)}</p>
+              </div>
+            </div>
+            <div class="space-y-1">
+              <p class="text-[11px] font-bold text-slate-500 uppercase">Linha do Tempo</p>
+              ${historico.map((evento) => `
+                <div class="text-xs flex flex-wrap justify-between gap-2 text-slate-700 bg-white px-2 py-1 rounded border">
+                  <span>• <strong>${escapeHTML(evento.operador)}</strong> (${escapeHTML(evento.acao)})</span>
+                  <span class="text-slate-400">${escapeHTML(evento.dataHora)}</span>
+                </div>
+              `).join("")}
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    window.filtrarHistorico = () => {
+      const termo = el("filtro-busca").value.toLowerCase();
+      const filtrados = todasEtiquetas.filter((item) =>
+        [item.codigo, item.descricao, item.ultimoLocal, item.destino]
+          .some((valor) => String(valor || "").toLowerCase().includes(termo))
+      );
+      renderizarHistorico(filtrados);
+    };
+  </script>
+
+  <script>
+    let html5QrCode = null;
+    let cameraAtiva = false;
+
+    function mudarAba(aba) {
+      ["bipar", "gerar", "historico"].forEach((id) => {
+        document.getElementById("sec-" + id).classList.add("hidden");
+        document.getElementById("tab-" + id).classList.remove("bg-blue-600", "text-white");
+        document.getElementById("tab-" + id).classList.add("bg-white", "text-slate-700");
+      });
+      document.getElementById("sec-" + aba).classList.remove("hidden");
+      document.getElementById("tab-" + aba).classList.remove("bg-white", "text-slate-700");
+      document.getElementById("tab-" + aba).classList.add("bg-blue-600", "text-white");
+      if (aba !== "bipar" && cameraAtiva) pararCamera();
+    }
+    window.mudarAba = mudarAba;
+
+    function atualizarPreviewTamanho() {
+      const area = document.getElementById("area-impressao");
+      area.classList.remove("etiqueta-100x150", "etiqueta-60x40", "etiqueta-50x30");
+      area.classList.add(document.getElementById("tamanho-etiqueta").value);
+    }
+    window.atualizarPreviewTamanho = atualizarPreviewTamanho;
+
+    function alternarCamera() {
+      if (cameraAtiva) pararCamera();
+      else iniciarCamera();
+    }
+    window.alternarCamera = alternarCamera;
+
+    function iniciarCamera() {
+      if (!window.Html5Qrcode) {
+        alert("O leitor de QR Code não foi carregado. Atualize a página.");
+        return;
+      }
+      html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 200, height: 200 } },
+        (textoDecodificado) => {
+          pararCamera();
+          window.processarBipe(textoDecodificado);
+        }
+      ).then(() => {
+        cameraAtiva = true;
+        const botao = document.getElementById("btn-camera");
+        botao.textContent = "Fechar Câmera";
+        botao.classList.replace("bg-emerald-600", "bg-red-600");
+      }).catch((error) => {
+        console.error(error);
+        alert("Não foi possível acessar a câmera. Verifique as permissões do navegador e se o site está em HTTPS.");
+      });
+    }
+
+    function pararCamera() {
+      if (html5QrCode && cameraAtiva) {
+        html5QrCode.stop().then(() => {
+          cameraAtiva = false;
+          const botao = document.getElementById("btn-camera");
+          botao.textContent = "Abrir Câmera para Bipar";
+          botao.classList.replace("bg-red-600", "bg-emerald-600");
+        }).catch((error) => console.error(error));
+      }
+    }
+  </script>
+</body>
+</html>
